@@ -1,20 +1,23 @@
+import os
+
+import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
-import matplotlib.pyplot as plt
-import os
-import wrds
-from sklearn.model_selection import train_test_split
-from sklearn.ensemble import RandomForestRegressor
-from sklearn.metrics import mean_absolute_error, r2_score, mean_squared_error
 from scipy.stats import wilcoxon
+from sklearn.ensemble import RandomForestRegressor
+from sklearn.metrics import mean_absolute_error, mean_squared_error, r2_score
+from sklearn.model_selection import train_test_split
 
 # Define the Excel file names
 excel_file = 'm_and_a_data.xlsx'
 treasury_file = '1-Year Treasury Bill Rate.xls'
+if not os.path.exists(treasury_file):
+    treasury_file = 'treasury_1y_bill_rate.xls'
 
 
 def retrieve_and_save_data(sample_percentage=100):
     # Connect to WRDS
+    import wrds
     conn = wrds.Connection(wrds_username='hugolmn')
 
     # Step 1: Retrieve all `gvkey` values from the company table
@@ -288,7 +291,7 @@ def plot_real_vs_simulated_prices(aggregated_data, target_gvkey, T=16.0, N=1000)
 
             # Generate Geometric Brownian Motion path
             mu = 0.1  # Assuming a constant drift, adjust based on actual data if needed
-            t, S = geometric_brownian_motion(initial_price, T / len(target_company_data), mu, volatility, N)
+            _, S = geometric_brownian_motion(initial_price, T / len(target_company_data), mu, volatility, N)
             plt.plot(np.linspace(row['fyear'], row['fyear'] + T / len(target_company_data), N), S, linestyle=':',
                      label=f'GBM {row["fyear"]}')
 
@@ -400,7 +403,6 @@ def monte_carlo_valuation_stock(data, target_gvkey, num_simulations=10000, T=5):
     plt.grid(True)
     plt.show()
 
-    mean_valuation = np.mean(sim_valuations)
     std_valuation = np.std(sim_valuations)
     print(f"Standard Deviation of Valuation for GVKEY {target_gvkey}: ${std_valuation:.2f}")
 
@@ -442,10 +444,6 @@ def analyze_simulation_results(sim_valuations, sim_prices, sim_data_df, num_simu
 
 
 def formulate_recommendations(analysis_results):
-    mean_valuation = analysis_results["mean_valuation"]
-    percentile_5 = analysis_results["percentile_5"]
-    percentile_95 = analysis_results["percentile_95"]
-
     recommendations = []
 
     # Strategic Recommendation 1: Hedging Strategies
@@ -545,7 +543,7 @@ def calculate_performance_metrics(mc_valuations, ml_valuations):
 
 
 def visualize_comparison(mc_valuations, ml_valuation, ml_valuations):
-    fig, axs = plt.subplots(2, 1, figsize=(14, 12))
+    _, axs = plt.subplots(2, 1, figsize=(14, 12))
 
     # Plot Monte Carlo Valuations on the first subplot
     axs[0].hist(mc_valuations, bins=50, alpha=0.6, label='Monte Carlo Valuations', color='blue', edgecolor='black')
@@ -614,7 +612,7 @@ def main_workflow():
         ml_valuations = compare_simulation_and_ml(sim_valuations, future_prices, outstanding_shares)
 
         # Calculate performance metrics
-        mc_mae, ml_mae, mc_mse, ml_mse = calculate_performance_metrics(sim_valuations, ml_valuations)
+        calculate_performance_metrics(sim_valuations, ml_valuations)
 
         # Perform statistical analysis
         statistical_analysis(sim_valuations, ml_valuations)

@@ -53,12 +53,13 @@ The ML branch follows a parallel path, producing feature‑importance plots and 
 ### 2.1 Requirements
 
 * Python 3.10 or newer.
-* A WRDS account with access to CRSP and Compustat.
-* Packages:
+* Install the packages in `requirements.txt`. WRDS 3.5 uses pandas 2.2.
+* The Monte Carlo and ML scripts can read the bundled workbook offline. Refreshing data and running the Activision case study require a WRDS account with the relevant datasets.
+* The separate `valuation_no_brownian.py` model uses monthly WRDS rates. Point `MNA_MONTHLY_WORKBOOK` at a workbook with `Final Data` and `Interest Rate Data` sheets. The bundled annual Treasury rates have a different frequency.
 
-  ```bash
-  pip install numpy pandas scipy matplotlib scikit-learn wrds openpyxl
-  ```
+#### Interpreting the historical simulation
+
+The original basic model exponentiates the mean and dispersion of cash-flow amounts. It can produce extreme finite values or overflow. Inspect the exclusion counts and the raw distribution before interpreting the output. The code counts nonfinite estimates by model and retains the company keys of the remaining estimates. Only the log histogram requires valuations above −1. These runs check implementation behavior and do not validate the financial assumptions.
 
 ### 2.2 One‑Minute Setup
 
