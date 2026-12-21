@@ -1,0 +1,38 @@
+name: Valuation
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  valuation:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      MPLBACKEND: Agg
+      OPENBLAS_NUM_THREADS: "1"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: requirements.txt
+      - name: Install and check dependencies
+        run: |
+          python -m pip install -r requirements.txt ruff==0.17.8
+          python -m pip check
+      - name: Lint and test with warnings as errors
+        run: |
+          ruff check .
+          python -W error -m unittest discover -v
+      - name: Run both offline valuations and verify the source workbooks
+        run: |
+          python -W error monte_carlo_pipeline.py --no-plots
+          python -W error activision_microsoft_valuation.py --workbook m_and_a_data.xlsx --no-plots
+          git diff --exit-code -- m_and_a_data.xlsx treasury_1y_bill_rate.xls

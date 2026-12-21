@@ -18,7 +18,7 @@ if not os.path.exists(treasury_file):
 def retrieve_and_save_data(sample_percentage=100):
     # Connect to WRDS
     import wrds
-    conn = wrds.Connection(wrds_username='hugolmn')
+    conn = wrds.Connection(wrds_username=os.environ.get('WRDS_USERNAME', ''))
 
     # Step 1: Retrieve all `gvkey` values from the company table
     gvkey_query = """
@@ -158,23 +158,6 @@ def retrieve_and_save_data(sample_percentage=100):
     return final_data_with_ma
 
 
-# Check if the Excel file exists and contains data
-if os.path.exists(excel_file):
-    # Load data from Excel
-    final_data_with_ma = pd.read_excel(excel_file, sheet_name='Final Data')
-else:
-    final_data_with_ma = retrieve_and_save_data(sample_percentage=100)
-
-# Aggregate data by `gvkey` and `fyear`
-aggregated_data = final_data_with_ma.groupby(['gvkey', 'fyear']).agg({
-    'fcf': 'mean',
-    'volatility': 'mean',
-    'average_price': 'mean',
-    'average_interest_rate': 'mean',
-    'csho': 'mean'  # Aggregate the number of outstanding shares
-}).reset_index()
-
-
 # Function to plot stock prices around M&A events for a target company
 def plot_stock_prices_around_ma(data, target_gvkey):
     target_company_data = data[data['gvkey'] == target_gvkey]
@@ -204,7 +187,7 @@ def plot_stock_prices_around_ma(data, target_gvkey):
 
 # Function to generate and plot Brownian Motion paths for each company-year
 def generate_brownian_motion(aggregated_data, target_gvkey, T=16.0, N=1000):
-    dt = T / N  # Time step
+    dt = T / (N - 1)  # N plotted points include the observed origin.
     t = np.linspace(0, T, N)  # Time vector
 
     # Plot for all companies
@@ -258,10 +241,11 @@ def generate_brownian_motion(aggregated_data, target_gvkey, T=16.0, N=1000):
 
 # Generate and plot Geometric Brownian Motion paths for each company-year
 def geometric_brownian_motion(S0, T, mu, sigma, N):
-    dt = T / N
-    t = np.linspace(0, T, N)
-    W = np.random.standard_normal(size=N)
-    W = np.cumsum(W) * np.sqrt(dt)  # Standard Brownian motion
+    if N < 2 or T <= 0:
+        raise ValueError("A path needs an origin and at least one future time")
+    t, dt = np.linspace(0, T, N, retstep=True)
+    W = np.zeros(N)
+    W[1:] = np.cumsum(np.random.standard_normal(N - 1)) * np.sqrt(dt)
     X = (mu - 0.5 * sigma ** 2) * t + sigma * W
     S = S0 * np.exp(X)  # Geometric Brownian motion
     return t, S
@@ -278,22 +262,17 @@ def plot_real_vs_simulated_prices(aggregated_data, target_gvkey, T=16.0, N=1000)
         plt.plot(target_company_data['fyear'], target_company_data['average_price'], marker='o', linestyle='-',
                  color='blue', label='Real Average Price')
 
-        # Generate and plot Brownian Motion paths
-        for i, row in target_company_data.iterrows():
+        # Both processes use the same time grid and start at the observed price.
+        duration = T / len(target_company_data)
+        for _, row in target_company_data.iterrows():
             volatility = row['volatility']
             initial_price = row['average_price']
-
-            # Generate Brownian Motion path
+            t, prices = geometric_brownian_motion(initial_price, duration, 0.1, volatility, N)
             W = np.zeros(N)
-            W[1:] = np.cumsum(np.sqrt(T / N) * np.random.randn(N - 1) * volatility)
-            plt.plot(np.linspace(row['fyear'], row['fyear'] + T / len(target_company_data), N), initial_price + W,
+            W[1:] = np.cumsum(np.sqrt(duration / (N - 1)) * np.random.randn(N - 1))
+            plt.plot(row['fyear'] + t, initial_price * (1 + volatility * W),
                      linestyle='--', label=f'Brownian Motion {row["fyear"]}')
-
-            # Generate Geometric Brownian Motion path
-            mu = 0.1  # Assuming a constant drift, adjust based on actual data if needed
-            _, S = geometric_brownian_motion(initial_price, T / len(target_company_data), mu, volatility, N)
-            plt.plot(np.linspace(row['fyear'], row['fyear'] + T / len(target_company_data), N), S, linestyle=':',
-                     label=f'GBM {row["fyear"]}')
+            plt.plot(row['fyear'] + t, prices, linestyle=':', label=f'GBM {row["fyear"]}')
 
         plt.title(f'Real, Brownian Motion, and GBM Simulated Prices for GVKEY: {target_gvkey}')
         plt.xlabel('Year')
@@ -343,6 +322,9 @@ def calculate_risk_return(data, target_gvkey):
         return
 
     returns = post_ma_data['average_price'].pct_change().dropna()
+    if len(returns) < 2:
+        print(f'Insufficient observed returns to estimate sample risk for GVKEY {target_gvkey}')
+        return
     expected_return = returns.mean()
     risk = returns.std()
 
@@ -352,7 +334,7 @@ def calculate_risk_return(data, target_gvkey):
 
 # Monte Carlo Simulation for company valuation using stock prices and outstanding shares
 def monte_carlo_valuation_stock(data, target_gvkey, num_simulations=10000, T=5):
-    target_company_data = data[data['gvkey'] == target_gvkey]
+    target_company_data = data[data['gvkey'] == target_gvkey].sort_values("fyear")
 
     if target_company_data.empty:
         print(f"No data available for GVKEY: {target_gvkey}")
@@ -362,7 +344,11 @@ def monte_carlo_valuation_stock(data, target_gvkey, num_simulations=10000, T=5):
     initial_price = target_company_data['average_price'].values[-1]
     avg_volatility = target_company_data['volatility'].mean()
     avg_interest_rate = target_company_data['average_interest_rate'].mean()
-    mu = avg_interest_rate  # Assuming drift is equal to the average interest rate
+    if T < 1 or num_simulations < 1:
+        raise ValueError("Forecast years and trials must be positive")
+    if not np.isfinite(avg_interest_rate) or avg_interest_rate <= -1:
+        raise ValueError("Expected a finite annual rate above -100%")
+    mu = np.log1p(avg_interest_rate)  # Convert effective yearly drift to log units.
     outstanding_shares = target_company_data['csho'].values[-1]  # Number of shares outstanding
 
     # Define the simulation parameters
@@ -373,11 +359,11 @@ def monte_carlo_valuation_stock(data, target_gvkey, num_simulations=10000, T=5):
 
     for i in range(num_simulations):
         prices = [initial_price]
-        for t in range(1, T):
+        for _ in range(T):
             price_t = prices[-1] * np.exp(
                 (mu - 0.5 * avg_volatility ** 2) * dt + avg_volatility * np.sqrt(dt) * np.random.randn())
             prices.append(price_t)
-        sim_prices[i, :] = prices
+        sim_prices[i, :] = prices[1:]
         sim_valuations[i] = prices[-1] * outstanding_shares  # Market capitalization as valuation
         sim_data.append([avg_volatility, avg_interest_rate, prices[-1], sim_valuations[i]])
 
@@ -387,7 +373,7 @@ def monte_carlo_valuation_stock(data, target_gvkey, num_simulations=10000, T=5):
     # Plot the simulated stock price paths
     plt.figure(figsize=(14, 8))
     for i in range(min(num_simulations, 100)):  # Plot a subset of the paths
-        plt.plot(range(T), sim_prices[i, :], color='grey', alpha=0.1)
+        plt.plot(range(1, T + 1), sim_prices[i, :], color='grey', alpha=0.1)
     plt.title(f'Monte Carlo Simulated Stock Price Paths for GVKEY: {target_gvkey}')
     plt.xlabel('Year')
     plt.ylabel('Stock Price')
@@ -404,7 +390,7 @@ def monte_carlo_valuation_stock(data, target_gvkey, num_simulations=10000, T=5):
     plt.show()
 
     std_valuation = np.std(sim_valuations)
-    print(f"Standard Deviation of Valuation for GVKEY {target_gvkey}: ${std_valuation:.2f}")
+    print(f"Market capitalization SD for GVKEY {target_gvkey} in price × share-count units = {std_valuation:.2f}")
 
     return sim_valuations, sim_prices, sim_data_df
 
@@ -417,9 +403,9 @@ def analyze_simulation_results(sim_valuations, sim_prices, sim_data_df, num_simu
     percentile_5 = np.percentile(sim_valuations, 5)
     percentile_95 = np.percentile(sim_valuations, 95)
 
-    print(f"Median Valuation: ${median_valuation:.2f}")
-    print(f"5th Percentile Valuation: ${percentile_5:.2f}")
-    print(f"95th Percentile Valuation: ${percentile_95:.2f}")
+    print(f"Median market capitalization = {median_valuation:.2f}")
+    print(f"5th percentile market capitalization = {percentile_5:.2f}")
+    print(f"95th percentile market capitalization = {percentile_95:.2f}")
 
     # Identify scenarios with the highest and lowest valuations
     highest_valuation_idx = np.argmax(sim_valuations)
@@ -471,7 +457,7 @@ def formulate_recommendations(analysis_results):
 
 def machine_learning_stock_price_prediction_distribution(data, target_gvkey, num_simulations=10000, T=5):
     # Prepare data for machine learning
-    target_company_data = data[data['gvkey'] == target_gvkey]
+    target_company_data = data[data['gvkey'] == target_gvkey].sort_values("fyear")
 
     if target_company_data.empty:
         print(f"No data available for GVKEY: {target_gvkey}")
@@ -510,8 +496,9 @@ def machine_learning_stock_price_prediction_distribution(data, target_gvkey, num
             future_volatility = historical_data['volatility'].values[-1]
             future_interest_rate = historical_data['average_interest_rate'].values[-1]
             prediction = model.predict(pd.DataFrame([[last_price, future_volatility, future_interest_rate]], columns=['price_lag1', 'volatility', 'average_interest_rate']))[0]
-            random_noise = np.random.normal(0, future_volatility)
-            next_price = prediction + random_noise
+            # Match the stock simulation's unit-mean annual return shock.
+            shock = np.random.normal(0, future_volatility)
+            next_price = prediction * np.exp(shock - 0.5 * future_volatility**2)
             prices.append(next_price)
         future_prices.append(prices[-1])
 
@@ -536,8 +523,8 @@ def calculate_performance_metrics(mc_valuations, ml_valuations):
     mc_mse = mean_squared_error(mc_valuations, np.full_like(mc_valuations, mc_mean))
     ml_mse = mean_squared_error(ml_valuations, np.full_like(ml_valuations, ml_mean))
 
-    print(f"Monte Carlo Mean Valuation: ${mc_mean:.2f}, MAE: {mc_mae:.2f}, MSE: {mc_mse:.2f}")
-    print(f"ML Predicted Mean Valuation: ${ml_mean:.2f}, MAE: {ml_mae:.2f}, MSE: {ml_mse:.2f}")
+    print(f"Monte Carlo mean market capitalization = {mc_mean:.2f}, mean absolute deviation = {mc_mae:.2f}, variance = {mc_mse:.2f}")
+    print(f"ML Predicted mean market capitalization = {ml_mean:.2f}, mean absolute deviation = {ml_mae:.2f}, variance = {ml_mse:.2f}")
 
     return mc_mae, ml_mae, mc_mse, ml_mse
 
@@ -581,6 +568,24 @@ def statistical_analysis(mc_valuations, ml_valuations):
 
 
 def main_workflow():
+    # Check if the Excel file exists and contains data
+    if os.path.exists(excel_file):
+        # Load data from Excel
+        final_data_with_ma = pd.read_excel(excel_file, sheet_name='Final Data')
+    else:
+        final_data_with_ma = retrieve_and_save_data(sample_percentage=100)
+
+    # WRDS can return zero-padded strings while Excel supplies numeric keys.
+    final_data_with_ma['gvkey'] = pd.to_numeric(final_data_with_ma['gvkey'])
+    # Aggregate data by `gvkey` and `fyear`
+    aggregated_data = final_data_with_ma.groupby(['gvkey', 'fyear']).agg({
+        'fcf': 'mean',
+        'volatility': 'mean',
+        'average_price': 'mean',
+        'average_interest_rate': 'mean',
+        'csho': 'mean'  # Aggregate the number of outstanding shares
+    }).reset_index()
+
     # Plot stock prices around M&A events for Activision Blizzard (gvkey 180405)
     plot_stock_prices_around_ma(final_data_with_ma, target_gvkey=180405)
 
@@ -594,7 +599,7 @@ def main_workflow():
     calculate_volatility_impact(final_data_with_ma, target_gvkey=180405)
 
     # Calculate risk and return for Activision Blizzard (gvkey 180405)
-    calculate_risk_return(final_data_with_ma, target_gvkey='180405')
+    calculate_risk_return(final_data_with_ma, target_gvkey=180405)
 
     # Run Monte Carlo valuation
     sim_valuations, sim_prices, sim_data_df = monte_carlo_valuation_stock(aggregated_data, target_gvkey=180405)
@@ -617,4 +622,5 @@ def main_workflow():
         # Perform statistical analysis
         statistical_analysis(sim_valuations, ml_valuations)
 
-main_workflow()
+if __name__ == "__main__":
+    main_workflow()
