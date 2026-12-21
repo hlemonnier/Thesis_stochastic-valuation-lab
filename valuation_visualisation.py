@@ -11,11 +11,11 @@ def visualize_comparison(mc_valuations, ml_valuation, ml_valuations):
     plt.figure(figsize=(14, 8))
 
     # Plot ML Valuations first with more transparency
-    n, bins, patches = plt.hist(ml_valuations, bins=50, alpha=0.4, label='ML Valuations', color='orange', edgecolor='black', zorder=2)
+    _, bins, _ = plt.hist(ml_valuations, bins=50, alpha=0.4, label='ML Valuations', color='orange', edgecolor='black', zorder=2)
     print(f"ML Histogram: bins={bins}")
 
     # Plot Monte Carlo Valuations behind ML Valuations
-    n, bins, patches = plt.hist(mc_valuations, bins=bins, alpha=0.6, label='Monte Carlo Valuations', color='blue', edgecolor='black', zorder=1)
+    _, bins, _ = plt.hist(mc_valuations, bins=bins, alpha=0.6, label='Monte Carlo Valuations', color='blue', edgecolor='black', zorder=1)
     print(f"MC Histogram: bins={bins}")
 
     # Plot the ML Predicted Valuation as a vertical line

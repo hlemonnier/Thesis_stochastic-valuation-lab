@@ -1,17 +1,27 @@
 
-import numpy as np
-import pandas as pd
-import wrds
-import matplotlib.pyplot as plt
 import os
 
+import matplotlib.pyplot as plt
+import numpy as np
+import pandas as pd
+
+from valuation_inputs import (
+    annual_volatility,
+    company_rows,
+    finite_valuations,
+    log_histogram_values,
+    sample_volatility,
+    valuation_std,
+)
+
 # Define the Excel file name
-excel_file = 'm_and_a_data.xlsx'
+excel_file = os.environ.get('MNA_MONTHLY_WORKBOOK', 'm_and_a_data.xlsx')
 
 
 # Function to retrieve data from WRDS and save to Excel
 def retrieve_and_save_data(sample_percentage=100):
     # Connect to WRDS
+    import wrds
     conn = wrds.Connection(wrds_username='hugolmn')
 
     # Step 1: Retrieve all `gvkey` values from the company table
@@ -78,9 +88,7 @@ def retrieve_and_save_data(sample_percentage=100):
     returns_data['year'] = returns_data['date'].dt.year
 
     # Calculate annual volatility for each stock
-    volatility_data = returns_data.groupby(['permno', 'year'], group_keys=False).apply(
-        lambda x: pd.Series({'volatility': np.std(x['ret'].dropna()) * np.sqrt(252)})
-    ).reset_index()
+    volatility_data = annual_volatility(returns_data)
 
     # Rename 'year' to 'fyear' for merging
     volatility_data = volatility_data.rename(columns={'year': 'fyear'})
@@ -95,7 +103,7 @@ def retrieve_and_save_data(sample_percentage=100):
     final_data = pd.merge(fcf_components, volatility_data, on=['gvkey', 'fyear'], how='left')
 
     # Step 8: Retrieve Interest Rate Data from the 'factors_monthly' table
-    interest_rate_query = f"""
+    interest_rate_query = """
         SELECT date, rf as rate
         FROM ff.factors_monthly
         WHERE date BETWEEN '2015-01-01' AND '2023-12-31'
@@ -144,9 +152,14 @@ def retrieve_and_save_data(sample_percentage=100):
 # Check if the Excel file exists and contains data
 if os.path.exists(excel_file):
     # Load data from Excel
-    final_data = pd.read_excel(excel_file, sheet_name='Final Data')
-    interest_rate_data = pd.read_excel(excel_file, sheet_name='Interest Rate Data')
-    merged_data = pd.read_excel(excel_file, sheet_name='Merged Data')
+    with pd.ExcelFile(excel_file) as book:
+        if 'Interest Rate Data' not in book.sheet_names:
+            raise ValueError(
+                'This model requires monthly rates in an Interest Rate Data sheet. '
+                'Set MNA_MONTHLY_WORKBOOK to the monthly WRDS workbook.'
+            )
+        final_data = book.parse('Final Data')
+        interest_rate_data = book.parse('Interest Rate Data')
 
     # Calculate the average annualized rate over the specified period
     interest_rate_data['date'] = pd.to_datetime(interest_rate_data['date'])
@@ -168,8 +181,8 @@ if os.path.exists(excel_file):
 else:
     final_data, average_annualized_rate, positive_fcf_gvkeys = retrieve_and_save_data(sample_percentage=100)
 
-# Ensure we drop any remaining rows with NaNs
-final_data.dropna(inplace=True)
+# The shared workbook also contains sparse merger fields unrelated to the simulation.
+final_data = company_rows(final_data)
 
 # Aggregate data by `gvkey`
 aggregated_data = final_data.groupby('gvkey').agg({
@@ -192,7 +205,7 @@ def monte_carlo_simulation(company_data, num_simulations, average_annualized_rat
     simulated_fcf = np.random.normal(mean_fcf, std_fcf * 1.2, num_simulations)
     mean_vol = company_data['volatility'].iloc[0]
     std_vol = 0.01  # Introduce a small variability
-    simulated_vol = np.random.lognormal(np.log(mean_vol), std_vol * 1.2, num_simulations)
+    simulated_vol = sample_volatility(mean_vol, std_vol * 1.2, num_simulations)
     market_risk_premium = 0.05  # Assume a market risk premium of 5%
     cost_of_equity = average_annualized_rate / 100 + simulated_vol * market_risk_premium
     cost_of_debt = average_annualized_rate / 100  # Use the average annualized interest rate as the cost of debt
@@ -216,7 +229,7 @@ def jump_diffusion_simulation(company_data, num_simulations, average_annualized_
     jump_diffusion_fcf = simulated_fcf + jumps * jump_sizes
     mean_vol = company_data['volatility'].iloc[0]
     std_vol = 0.01  # Introduce a small variability
-    simulated_vol = np.random.lognormal(np.log(mean_vol), std_vol * 1.2, num_simulations)
+    simulated_vol = sample_volatility(mean_vol, std_vol * 1.2, num_simulations)
     market_risk_premium = 0.05  # Assume a market risk premium of 5%
     cost_of_equity = average_annualized_rate / 100 + simulated_vol * market_risk_premium
     cost_of_debt = average_annualized_rate / 100  # Use the average annualized interest rate as the cost of debt
@@ -233,6 +246,7 @@ def jump_diffusion_simulation(company_data, num_simulations, average_annualized_
 num_simulations = 1000000
 
 # Perform Monte Carlo Simulation for each company
+company_keys = []
 basic_valuations = []
 jump_diffusion_valuations = []
 jump_intensity = 0.1  # Average number of jumps per year
@@ -243,24 +257,22 @@ for gvkey in positive_fcf_gvkeys:
     company_data = aggregated_data[aggregated_data['gvkey'] == gvkey]
     if not company_data.empty:
         basic_valuation = monte_carlo_simulation(company_data, num_simulations, average_annualized_rate)
+        company_keys.append(gvkey)
         basic_valuations.append(basic_valuation)
         jump_diffusion_valuation = jump_diffusion_simulation(company_data, num_simulations, average_annualized_rate,
                                                              jump_intensity, jump_mean, jump_std)
         jump_diffusion_valuations.append(jump_diffusion_valuation)
 
-# Remove inf and NaN values
-basic_valuations = np.array(basic_valuations)
-basic_valuations = basic_valuations[np.isfinite(basic_valuations)]
-jump_diffusion_valuations = np.array(jump_diffusion_valuations)
-jump_diffusion_valuations = jump_diffusion_valuations[np.isfinite(jump_diffusion_valuations)]
+basic_valuations = finite_valuations(company_keys, basic_valuations, "Basic")
+jump_diffusion_valuations = finite_valuations(company_keys, jump_diffusion_valuations, "Jump diffusion")
 
 # Compare Results
 print(f'Basic Model - Average Valuation: {np.mean(basic_valuations)}')
-print(f'Basic Model - Standard Deviation of Valuations: {np.std(basic_valuations)}')
+print(f'Basic Model - Standard Deviation of Valuations: {valuation_std(basic_valuations)}')
 print(f'Basic Model - 95% Confidence Interval of Valuations: {np.percentile(basic_valuations, [2.5, 97.5])}')
 
 print(f'Jump-Diffusion Model - Average Valuation: {np.mean(jump_diffusion_valuations)}')
-print(f'Jump-Diffusion Model - Standard Deviation of Valuations: {np.std(jump_diffusion_valuations)}')
+print(f'Jump-Diffusion Model - Standard Deviation of Valuations: {valuation_std(jump_diffusion_valuations)}')
 print(
     f'Jump-Diffusion Model - 95% Confidence Interval of Valuations: {np.percentile(jump_diffusion_valuations, [2.5, 97.5])}')
 
@@ -270,10 +282,10 @@ print(f'Highest Valuation (Jump-Diffusion Model): {np.max(jump_diffusion_valuati
 print(f'Lowest Valuation (Jump-Diffusion Model): {np.min(jump_diffusion_valuations)}')
 
 # Identify factors influencing highest and lowest valuations
-highest_valuation_gvkey_basic = positive_fcf_gvkeys[np.argmax(basic_valuations)]
-lowest_valuation_gvkey_basic = positive_fcf_gvkeys[np.argmin(basic_valuations)]
-highest_valuation_gvkey_jump_diffusion = positive_fcf_gvkeys[np.argmax(jump_diffusion_valuations)]
-lowest_valuation_gvkey_jump_diffusion = positive_fcf_gvkeys[np.argmin(jump_diffusion_valuations)]
+highest_valuation_gvkey_basic = basic_valuations.idxmax()
+lowest_valuation_gvkey_basic = basic_valuations.idxmin()
+highest_valuation_gvkey_jump_diffusion = jump_diffusion_valuations.idxmax()
+lowest_valuation_gvkey_jump_diffusion = jump_diffusion_valuations.idxmin()
 
 highest_valuation_data_basic = final_data[final_data['gvkey'] == highest_valuation_gvkey_basic]
 lowest_valuation_data_basic = final_data[final_data['gvkey'] == lowest_valuation_gvkey_basic]
@@ -293,10 +305,10 @@ print("Factors Influencing Lowest Valuation (Jump-Diffusion Model):")
 print(lowest_valuation_data_jump_diffusion.describe())
 
 # Visualize Results
-plt.hist(np.log1p(basic_valuations), bins=50, alpha=0.5, label='Basic Model')
-plt.hist(np.log1p(jump_diffusion_valuations), bins=50, alpha=0.5, label='Jump-Diffusion Model')
+plt.hist(log_histogram_values(basic_valuations), bins=50, alpha=0.5, label='Basic Model')
+plt.hist(log_histogram_values(jump_diffusion_valuations), bins=50, alpha=0.5, label='Jump-Diffusion Model')
 plt.title('Histogram of Log-Transformed Valuations from Monte Carlo Simulations')
-plt.xlabel('Log(Company Valuation)')
+plt.xlabel('log(1 + valuation) for valuations above −1')
 plt.ylabel('Frequency')
 plt.legend()
 plt.show()
@@ -327,7 +339,7 @@ def sensitivity_analysis(company_data, num_simulations, average_annualized_rate,
 
 
 # Select a company for sensitivity analysis
-company_data = aggregated_data[aggregated_data['gvkey'] == positive_fcf_gvkeys[0]]
+company_data = aggregated_data[aggregated_data['gvkey'] == positive_fcf_gvkeys[0]].copy()
 
 volatility_range = np.linspace(0.1, 0.5, 10)
 jump_intensity_range = np.linspace(0, 0.5, 10)

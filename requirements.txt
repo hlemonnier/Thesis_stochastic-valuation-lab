@@ -1,0 +1,8 @@
+numpy
+pandas>=2.2,<2.3
+scipy
+matplotlib
+scikit-learn
+openpyxl>=3.1
+xlrd>=2
+wrds>=3.5,<4

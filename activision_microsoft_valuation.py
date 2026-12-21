@@ -1,7 +1,9 @@
+import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
 import wrds
-import matplotlib.pyplot as plt
+
+from valuation_inputs import annual_volatility, sample_volatility
 
 # Connect to WRDS
 conn = wrds.Connection(wrds_username='hugolmn')
@@ -80,9 +82,7 @@ returns_data['date'] = pd.to_datetime(returns_data['date'])
 returns_data['year'] = returns_data['date'].dt.year
 
 # Calculate annual volatility for each stock
-volatility_data = returns_data.groupby(['permno', 'year'], group_keys=False).apply(
-    lambda x: pd.Series({'volatility': np.std(x['ret'].dropna()) * np.sqrt(252)})
-).reset_index()
+volatility_data = annual_volatility(returns_data)
 
 print("Annual Volatility Data:")
 print(volatility_data.head())
@@ -103,7 +103,7 @@ final_data = pd.merge(fcf_components, volatility_data, on=['gvkey', 'fyear'], ho
 
 
 # Step 8: Retrieve Interest Rate Data from the 'factors_monthly' table
-interest_rate_query = f"""
+interest_rate_query = """
     SELECT date, rf as rate
     FROM ff.factors_monthly
     WHERE date BETWEEN '2015-01-01' AND '2023-12-31'
@@ -176,7 +176,7 @@ def monte_carlo_simulation(company_data, num_simulations, average_annualized_rat
     if std_vol == 0 or np.isnan(std_vol):
         std_vol = 0.01  # Introduce a small variability
 
-    simulated_vol = np.random.lognormal(np.log(mean_vol), std_vol * 1.2, num_simulations)  # Increase variability
+    simulated_vol = sample_volatility(mean_vol, std_vol * 1.2, num_simulations)  # Increase variability
     print(f"Simulated Volatility: {simulated_vol[:5]}")
 
     return simulated_fcf, simulated_ir, simulated_vol
