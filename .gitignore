@@ -7,3 +7,7 @@
 .idea/Stochastic-calculus-in-MnA.iml
 .idea/vcs.xml
 .idea
+
+__pycache__/
+.ruff_cache/
+.venv/
