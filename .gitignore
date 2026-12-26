@@ -1,4 +1,3 @@
-
 .idea/inspectionProfiles/profiles_settings.xml
 .idea/inspectionProfiles/Project_Default.xml
 .idea/misc.xml
@@ -11,3 +10,6 @@
 __pycache__/
 .ruff_cache/
 .venv/
+
+.DS_Store
+valuations.csv
