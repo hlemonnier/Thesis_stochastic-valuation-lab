@@ -1,19 +1,31 @@
 # Stochastic valuation lab
 
-This repository accompanies my M&A thesis. It compares scenarios for future cash flows and stock prices. Start with **expected** in the cash-flow results. It gives the exact present value under the selected assumptions. The simulated paths show how widely outcomes can vary around it.
+[![Checks](https://github.com/hlemonnier/Thesis_stochastic-valuation-lab/actions/workflows/valuation.yml/badge.svg?branch=main)](https://github.com/hlemonnier/Thesis_stochastic-valuation-lab/actions/workflows/valuation.yml) · [MIT license](LICENSE)
+
+How wide is the range of plausible cash-flow outcomes when two models agree on the expected value? This M&A thesis project compares diffusion and jump-diffusion scenarios across **6,216 companies** and includes a Microsoft–Activision Blizzard case study.
+
+[Valuation formulas](cash_flow_valuation.py) · [Company panel](monte_carlo_pipeline.py) · [Microsoft and Activision Blizzard](activision_microsoft_valuation.py)
 
 ## Reproduce the offline results
 
-Use Python 3.12 and run these commands from the repository root.
+Use Python 3.12. The two examples below read the bundled workbooks without a WRDS connection.
 
 ```bash
-python -m venv .venv
+python3.12 -m venv .venv
 source .venv/bin/activate
 python -m pip install -r requirements.txt
-python -W error -m unittest discover -v
-python -W error monte_carlo_pipeline.py --no-plots --output valuations.csv
 python -W error activision_microsoft_valuation.py --workbook m_and_a_data.xlsx --no-plots
 ```
+
+The direct one-year present value is **39,795.8 in the input units** for the paired observations from 2015 through 2022. The simulated mean fluctuates around this reference. This retrospective calculation leaves out deal synergies and terminal value.
+
+### Run all companies
+
+```bash
+python -W error monte_carlo_pipeline.py --no-plots --output valuations.csv
+```
+
+Start with `expected` for the direct present value. Use the simulation percentiles to see how widely the outcomes vary.
 
 Omit `--no-plots` for charts. The CSV is optional and must be a new file. The default run uses 10,000 paths per company, seed 42, five forecast years and zero expected growth. For a different scenario, try `--years 3 --growth 0.02 --trials 20000 --seed 7`. The core calculations take annual decimal rates.
 
@@ -86,4 +98,10 @@ The offline commands use the checked-in workbooks. A missing input workbook in e
 
 Tests check arithmetic, unit changes, annual timing, compound jumps, flat and signed cash flows, duplicate listings, the stock forecast horizon and the full workbook. They establish numerical behavior under the assumptions. They do not validate transaction prices or expected investment returns.
 
-© 2025 Hugo L. – Licensed under the MIT License.
+## Contributing
+
+Run `python -W error -m unittest discover -v` and both offline examples before submitting changes. For a change to a formula, include a hand-calculated example specifying the horizon, rate convention and monetary unit. Keep refreshed workbooks out of pull requests.
+
+[Cite the software](CITATION.cff) · © 2025 Hugo L. · [MIT license](LICENSE)
+
+The software license covers the code. Consult the original data providers for terms governing their datasets.
